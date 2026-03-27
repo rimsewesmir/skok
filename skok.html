@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Vzhůru do Galaxie</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            filter: contrast(1.08) brightness(1.05);
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            padding: 25px 30px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            z-index: 10;
+        }
+        .hud {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            color: #fff;
+            font-size: 28px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            text-shadow: 
+                0 0 15px rgba(255,255,255,0.7),
+                0 0 30px rgba(100, 255, 150, 0.4);
+            user-select: none;
+        }
+        .hud div {
+            background: rgba(0, 0, 0, 0.35);
+            padding: 8px 22px;
+            border-radius: 50px;
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(140, 255, 180, 0.3);
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer">
+        <div class="hud">
+            <div id="levelDisplay">LEVEL 1</div>
+            <div id="heightDisplay">0 m</div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        const levelDisplay = document.getElementById('levelDisplay');
+        const heightDisplay = document.getElementById('heightDisplay');
+
+        let cw, ch;
+        function resizeCanvas() {
+            cw = window.innerWidth;
+            ch = window.innerHeight;
+            canvas.width = cw;
+            canvas.height = ch;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // Wood texture
+        const woodPatternCanvas = document.createElement('canvas');
+        woodPatternCanvas.width = 200;
+        woodPatternCanvas.height = 40;
+        const wCtx = woodPatternCanvas.getContext('2d');
+        wCtx.fillStyle = '#6D4C41';
+        wCtx.fillRect(0, 0, 200, 40);
+        wCtx.fillStyle = '#5D4037';
+        for(let i = 0; i < 15; i++) {
+            wCtx.beginPath();
+            wCtx.moveTo(0, Math.random() * 40);
+            wCtx.bezierCurveTo(60, Math.random() * 40, 140, Math.random() * 40, 200, Math.random() * 40);
+            wCtx.lineWidth = Math.random() * 3 + 1;
+            wCtx.strokeStyle = Math.random() > 0.5 ? '#5D4037' : '#4E342E';
+            wCtx.stroke();
+        }
+        let woodPattern;
+
+        // Stars
+        const stars = [];
+        for(let i = 0; i < 220; i++) {
+            stars.push({
+                x: Math.random(),
+                y: Math.random(),
+                size: Math.random() * 2.8 + 0.6,
+                alpha: Math.random(),
+                speed: Math.random() * 0.06 + 0.015
+            });
+        }
+
+        // Constants
+        const GRAVITY = 0.45;
+        const MAX_PULL = 200;
+        const POWER_MULTIPLIER = 0.14;
+        
+        let gameState = 'playing';
+        let currentLevel = 1;
+        let cameraY = 0;
+        let worldHeight = 0;
+        let frames = 0;
+
+        // Player
+        const player = {
+            x: 0, y: 0,
+            vx: 0, vy: 0,
+            radius: 15,
+            isGrounded: true,
+            rotation: 0,
+            
+            reset: function(startX, startY) {
+                this.x = startX;
+                this.y = startY;
+                this.vx = 0;
+                this.vy = 0;
+                this.isGrounded = true;
+                this.rotation = 0;
+            },
+            
+            update: function() {
+                if (!this.isGrounded) {
+                    this.vy += GRAVITY;
+                    this.rotation += this.vx * 0.05;
+                }
+                
+                let nextX = this.x + this.vx;
+                let nextY = this.y + this.vy;
+
+                if (nextX - this.radius < 0) {
+                    nextX = this.radius;
+                    this.vx *= -0.8;
+                } else if (nextX + this.radius > cw) {
+                    nextX = cw - this.radius;
+                    this.vx *= -0.8;
+                }
+
+                if (this.vy > 0) {
+                    for (let p of platforms) {
+                        if (this.y + this.radius <= p.y + 10 &&
+                            nextY + this.radius >= p.y &&
+                            nextX >= p.x - this.radius && nextX <= p.x + p.w + this.radius) {
+                            
+                            nextY = p.y - this.radius;
+                            this.vy = 0;
+                            this.vx = p.vx || 0;
+                            this.isGrounded = true;
+                            createParticles(this.x, p.y, '#81C784', 12);
+                            break;
+                        }
+                    }
+                }
+
+                this.x = nextX;
+                this.y = nextY;
+
+                if (gameState === 'playing') {
+                    const dx = this.x - goal.x;
+                    const dy = this.y - goal.y;
+                    if (Math.sqrt(dx*dx + dy*dy) < goal.radius + this.radius) {
+                        levelWin();
+                    }
+                }
+
+                if (this.y > cameraY + ch + 100) {
+                    gameOver();
+                }
+            },
+            
+            draw: function(ctx) {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.rotation);
+                
+                ctx.shadowBlur = 25;
+                ctx.shadowColor = '#aaffaa';
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius + 7, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(170, 255, 170, 0.35)';
+                ctx.fill();
+                
+                ctx.shadowBlur = 0;
+                ctx.beginPath();
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                const grd = ctx.createRadialGradient(-6, -6, 3, 0, 0, this.radius);
+                grd.addColorStop(0, '#b5e8b8');
+                grd.addColorStop(1, '#2e8b3a');
+                ctx.fillStyle = grd;
+                ctx.fill();
+                ctx.lineWidth = 2.5;
+                ctx.strokeStyle = '#1e5f25';
+                ctx.stroke();
+
+                ctx.fillStyle = '#fff';
+                ctx.beginPath(); ctx.arc(-5.5, -4, 3.2, 0, Math.PI*2); ctx.fill();
+                ctx.beginPath(); ctx.arc(5.5, -4, 3.2, 0, Math.PI*2); ctx.fill();
+                ctx.fillStyle = '#1a2a1a';
+                ctx.beginPath(); ctx.arc(-5.5, -4, 1.6, 0, Math.PI*2); ctx.fill();
+                ctx.beginPath(); ctx.arc(5.5, -4, 1.6, 0, Math.PI*2); ctx.fill();
+
+                ctx.restore();
+            }
+        };
+
+        let platforms = [];
+        let particles = [];
+        let goal = {x: 0, y: 0, radius: 82, angle: 0};
+
+        let input = { active: false, currX: 0, currY: 0 };
+
+        function getEventPos(e) {
+            if (e.touches && e.touches.length > 0) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            return { x: e.clientX, y: e.clientY };
+        }
+
+        function onPointerDown(e) {
+            if (gameState !== 'playing' || !player.isGrounded) return;
+            const pos = getEventPos(e);
+            input.active = true;
+            input.currX = pos.x;
+            input.currY = pos.y;
+        }
+
+        function onPointerMove(e) {
+            if (!input.active) return;
+            const pos = getEventPos(e);
+            input.currX = pos.x;
+            input.currY = pos.y;
+        }
+
+        function onPointerUp(e) {
+            if (!input.active) return;
+            input.active = false;
+            
+            const playerScreenX = player.x;
+            const playerScreenY = player.y - cameraY;
+            
+            let dx = input.currX - playerScreenX;
+            let dy = input.currY - playerScreenY;
+            if (dy > 0) dy = 0;
+            
+            let dist = Math.sqrt(dx*dx + dy*dy);
+            if (dist > 12) {
+                if (dist > MAX_PULL) {
+                    const scale = MAX_PULL / dist;
+                    dx *= scale;
+                    dy *= scale;
+                }
+                player.vx = dx * POWER_MULTIPLIER;
+                player.vy = dy * POWER_MULTIPLIER;
+                player.isGrounded = false;
+                createParticles(player.x, player.y + player.radius, '#fff', 8);
+            }
+        }
+
+        canvas.addEventListener('mousedown', onPointerDown);
+        canvas.addEventListener('mousemove', onPointerMove);
+        window.addEventListener('mouseup', onPointerUp);
+
+        canvas.addEventListener('touchstart', (e) => { e.preventDefault(); onPointerDown(e); }, {passive: false});
+        canvas.addEventListener('touchmove', (e) => { e.preventDefault(); onPointerMove(e); }, {passive: false});
+        window.addEventListener('touchend', onPointerUp);
+
+        function createParticles(x, y, color, count) {
+            for(let i = 0; i < count; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 5,
+                    vy: (Math.random() - 0.5) * 5 - 1.5,
+                    life: 1,
+                    color: color,
+                    size: Math.random() * 5 + 2.5
+                });
+            }
+        }
+
+        function updateAndDrawParticles() {
+            for(let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.035;
+                p.size *= 0.94;
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                } else {
+                    ctx.globalAlpha = p.life;
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+                    ctx.fill();
+                }
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        function updatePlatforms() {
+            for (let p of platforms) {
+                if (p.vx) {
+                    p.x += p.vx;
+                    if (p.x < p.minX) { p.x = p.minX; p.vx *= -1; }
+                    if (p.x > p.maxX) { p.x = p.maxX; p.vx *= -1; }
+                }
+            }
+        }
+
+        function generateLevel() {
+            platforms = [];
+            woodPattern = ctx.createPattern(woodPatternCanvas, 'repeat');
+
+            const numPlatforms = 18 + currentLevel * 9;
+            const gapY = 195 + currentLevel * 24;
+            const platformW = Math.max(61, 642 - currentLevel * 11);
+
+            worldHeight = numPlatforms * gapY;
+            const startY = ch - 100;
+
+            platforms.push({ x: -cw/2, y: startY, w: cw*2, h: 200, type: 'ground', vx: 0 });
+
+            let currentY = startY - gapY;
+            let lastX = cw / 2;
+
+            for (let i = 0; i < numPlatforms; i++) {
+                const direction = Math.random() > 0.5 ? 1 : -1;
+                let offset = (platformW * 1.8 + Math.random() * (cw * 0.68)) * direction;
+                let newX = lastX + offset;
+
+                if (newX < 20) newX = 20 + Math.random() * 70;
+                if (newX > cw - platformW - 20) newX = cw - platformW - 20 - Math.random() * 70;
+
+                if (Math.abs(newX - lastX) < platformW + 15) {
+                    newX = lastX > cw/2 ? lastX - platformW * 1.9 : lastX + platformW * 1.9;
+                }
+
+                platforms.push({
+                    x: newX, y: currentY, w: platformW, h: 33, type: 'wood',
+                    vx: 0, minX: 40, maxX: cw - platformW - 40
+                });
+
+                lastX = newX;
+                currentY -= gapY;
+            }
+
+            if (currentLevel >= 3) {
+                const chance = 0.38 + (currentLevel - 3) * 0.09;
+                for (let i = 1; i < platforms.length; i++) {
+                    if (Math.random() < chance) {
+                        const p = platforms[i];
+                        p.vx = (Math.random() > 0.5 ? 2.4 : -2.4) * (1 + (currentLevel - 3) * 0.3);
+                    }
+                }
+            }
+
+            goal.x = cw / 2;
+            goal.y = currentY - 130;
+            goal.radius = 82;
+
+            player.reset(cw/2, startY - player.radius - 5);
+            cameraY = 0;
+            
+            levelDisplay.textContent = `LEVEL ${currentLevel}`;
+        }
+
+        function drawPlatforms() {
+            for (let p of platforms) {
+                if (p.y > cameraY + ch + 120 || p.y < cameraY - 120) continue;
+
+                ctx.fillStyle = woodPattern || '#6D4C41';
+                ctx.beginPath();
+                ctx.roundRect(p.x, p.y, p.w, p.h, 12);
+                ctx.fill();
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = '#3e2a1f';
+                ctx.stroke();
+
+                ctx.fillStyle = '#4CAF50';
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y + 8);
+                const spikes = Math.floor(p.w / 11);
+                for (let i = 0; i <= spikes; i++) {
+                    const px = p.x + (i / spikes) * p.w;
+                    ctx.lineTo(px, p.y + (i % 2 === 0 ? 0 : 6));
+                }
+                ctx.lineTo(p.x + p.w, p.y + 12);
+                ctx.lineTo(p.x, p.y + 12);
+                ctx.fill();
+
+                ctx.fillStyle = '#81e38a';
+                ctx.fillRect(p.x + 6, p.y + 3, p.w - 12, 3);
+            }
+        }
+
+        function drawBackground() {
+            const maxCamY = -worldHeight;
+            const progress = Math.max(0, Math.min(1, cameraY / maxCamY));
+
+            const grad = ctx.createLinearGradient(0, 0, 0, ch);
+            if (progress < 0.28) {
+                grad.addColorStop(0, '#6ed0ff');
+                grad.addColorStop(1, '#e0f8ff');
+            } else if (progress < 0.58) {
+                grad.addColorStop(0, '#1a2b7a');
+                grad.addColorStop(1, '#8ac6ff');
+            } else {
+                grad.addColorStop(0, '#0a0a2b');
+                grad.addColorStop(1, '#1e2a5e');
+            }
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, cw, ch);
+
+            if (progress > 0.22) {
+                const starMult = (progress - 0.22) / 0.78;
+                ctx.fillStyle = '#fff';
+                for (let s of stars) {
+                    const sx = s.x * cw;
+                    let sy = (s.y * ch - cameraY * s.speed) % ch;
+                    if (sy < 0) sy += ch;
+                    const alpha = s.alpha * starMult * (0.6 + 0.4 * Math.sin(frames * 0.08 + s.x * 200));
+                    ctx.globalAlpha = Math.max(0, alpha);
+                    ctx.fillRect(sx, sy, s.size, s.size);
+                }
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        function drawGoal() {
+            if (goal.y > cameraY + ch + 220 || goal.y < cameraY - 220) return;
+            ctx.save();
+            ctx.translate(goal.x, goal.y);
+            goal.angle += 0.022;
+            ctx.rotate(goal.angle);
+
+            const g = ctx.createRadialGradient(0, 0, 12, 0, 0, goal.radius);
+            g.addColorStop(0, '#ffffff');
+            g.addColorStop(0.25, '#d0a8ff');
+            g.addColorStop(0.65, '#6a2dff');
+            g.addColorStop(1, 'transparent');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(0, 0, goal.radius, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(220, 180, 255, 0.75)';
+            ctx.lineWidth = 4;
+            for (let i = 0; i < 4; i++) {
+                ctx.beginPath();
+                ctx.rotate(Math.PI * 2 / 4);
+                ctx.moveTo(0, 0);
+                for (let r = 0; r < goal.radius - 12; r += 3) {
+                    const theta = r * 0.13;
+                    ctx.lineTo(r * Math.cos(theta), r * Math.sin(theta));
+                }
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        function drawTrajectory() {
+            if (!input.active) return;
+            const playerScreenX = player.x;
+            const playerScreenY = player.y - cameraY;
+            
+            let dx = input.currX - playerScreenX;
+            let dy = input.currY - playerScreenY;
+            if (dy > 0) dy = 0;
+
+            let dist = Math.sqrt(dx*dx + dy*dy);
+            if (dist < 12) return;
+
+            if (dist > MAX_PULL) {
+                const scale = MAX_PULL / dist;
+                dx *= scale;
+                dy *= scale;
+            }
+
+            let tvx = dx * POWER_MULTIPLIER;
+            let tvy = dy * POWER_MULTIPLIER;
+            let tx = player.x;
+            let ty = player.y;
+
+            ctx.beginPath();
+            ctx.moveTo(tx, ty);
+            for (let i = 0; i < 16; i++) {
+                tvy += GRAVITY;
+                tx += tvx;
+                ty += tvy;
+                if (tx < player.radius || tx > cw - player.radius) tvx *= -0.8;
+                ctx.lineTo(tx, ty);
+            }
+            ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+            ctx.lineWidth = 3;
+            ctx.setLineDash([6, 9]);
+            ctx.shadowBlur = 12;
+            ctx.shadowColor = '#aaffcc';
+            ctx.stroke();
+            ctx.shadowBlur = 0;
+            ctx.setLineDash([]);
+        }
+
+        function gameOver() {
+            gameState = 'dead';
+            setTimeout(() => {
+                if (gameState === 'dead') restartLevel();
+            }, 1650);
+        }
+
+        function levelWin() {
+            gameState = 'win';
+            createParticles(player.x, player.y, '#ff88ff', 70);
+            setTimeout(() => {
+                if (gameState === 'win') nextLevel();
+            }, 1450);
+        }
+
+        function restartLevel() {
+            gameState = 'playing';
+            generateLevel();
+        }
+
+        function nextLevel() {
+            currentLevel++;
+            gameState = 'playing';
+            generateLevel();
+        }
+
+        function gameLoop() {
+            frames++;
+            ctx.clearRect(0, 0, cw, ch);
+
+            if (gameState === 'playing') {
+                updatePlatforms();
+                player.update();
+
+                const hDisp = Math.floor(Math.max(0, platforms[0].y - player.y) / 10);
+                heightDisplay.textContent = `${hDisp} m`;
+
+                const targetCamY = player.y - ch * 0.58;
+                if (targetCamY < cameraY) {
+                    cameraY += (targetCamY - cameraY) * 0.12;
+                }
+            }
+
+            drawBackground();
+
+            ctx.save();
+            ctx.translate(0, -cameraY);
+            drawPlatforms();
+            drawGoal();
+            updateAndDrawParticles();
+            if (gameState === 'playing') {
+                drawTrajectory();
+                player.draw(ctx);
+            }
+            ctx.restore();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // AUTO START – žádné nápisy
+        resizeCanvas();
+        currentLevel = 1;
+        gameState = 'playing';
+        generateLevel();
+        gameLoop();
+    </script>
+</body>
+</html>
